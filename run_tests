@@ -1,0 +1,86 @@
+"""Run the baseline and optimized implementations, verify correctness, and emit a perf report.
+
+Usage: python run_tests
+
+This script:
+- Generates the same fixed set of queries used by `runner.py`.
+- Calls both `baseline_search` and `optimized_search` for correctness checks.
+- Invokes `runner.py` as a subprocess to collect latency/throughput metrics for
+  each implementation (writes temporary JSON files).
+- Writes `perf_report.json` and prints a short summary including Passed/Failed/Total.
+"""
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import runner
+
+HERE = Path(__file__).parent
+PY = sys.executable
+
+
+def _call_runner(impl: str, queries: int, out: Path) -> None:
+    cmd = [PY, str(HERE / "runner.py"), "--impl", impl, "--queries", str(queries), "--output-json", str(out)]
+    subprocess.check_call(cmd)
+
+
+def main() -> None:
+    queries = 200
+
+    # Generate the deterministic queries used by runner.py
+    query_list = runner.generate_queries(queries)
+
+    # Import implementations
+    import baseline_search
+    import optimized_search
+
+    passed = 0
+    failed = 0
+
+    # Correctness: for each query, the optimized impl must return the same IDs
+    for q in query_list:
+        a = set(baseline_search.search_term(q))
+        b = set(optimized_search.search_term(q))
+        if a == b:
+            passed += 1
+        else:
+            failed += 1
+
+    # Collect metrics by invoking runner.py (these runs also exercise the
+    # implementations under the same measurement harness used by the exercise).
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        base_out = td / "baseline_metrics.json"
+        opt_out = td / "optimized_metrics.json"
+
+        _call_runner("baseline_search", queries, base_out)
+        _call_runner("optimized_search", queries, opt_out)
+
+        base_metrics = json.loads(base_out.read_text(encoding="utf-8"))
+        opt_metrics = json.loads(opt_out.read_text(encoding="utf-8"))
+
+    # Build a simple perf report
+    report = {
+        "baseline": base_metrics,
+        "optimized": opt_metrics,
+        "derived": {
+            "throughput_speedup": (opt_metrics["throughput_rps"] / base_metrics["throughput_rps"]) if base_metrics["throughput_rps"] > 0 else None,
+            "avg_latency_speedup": (base_metrics["avg"] / opt_metrics["avg"]) if opt_metrics["avg"] > 0 else None,
+        },
+    }
+
+    (HERE / "perf_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    print("\nResults:")
+    print("Passed:", passed)
+    print("Failed:", failed)
+    print("Total:", passed + failed)
+
+    # One-line summary as required
+    print(f"Passed: {passed}, Failed: {failed}, Total: {passed+failed}")
+
+
+if __name__ == "__main__":
+    main()
