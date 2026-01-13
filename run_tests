@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""
+Test runner for baseline vs optimized search implementations.
+Benchmarks both, verifies correctness, and generates perf_report.json.
+"""
+import json
+import subprocess
+import sys
+import os
+
+
+def run_benchmark(impl_name: str, n_queries: int = 200) -> dict:
+    """Run runner.py with specified implementation."""
+    result = subprocess.run(
+        [sys.executable, "runner.py", "--impl", impl_name, "--queries", str(n_queries)],
+        capture_output=True,
+        text=True,
+        cwd=os.path.dirname(os.path.abspath(__file__))
+    )
+    
+    if result.returncode != 0:
+        print(f"Error running {impl_name}:")
+        print(result.stderr)
+        sys.exit(1)
+    
+    print(result.stdout)
+    
+    # Parse metrics from stdout (runner.py outputs JSON-compatible values)
+    # We'll re-run with --output-json for accurate parsing
+    json_file = f"metrics_{impl_name}.json"
+    result = subprocess.run(
+        [sys.executable, "runner.py", "--impl", impl_name, "--queries", str(n_queries), 
+         "--output-json", json_file],
+        capture_output=True,
+        text=True,
+        cwd=os.path.dirname(os.path.abspath(__file__))
+    )
+    
+    if result.returncode != 0:
+        print(f"Error running {impl_name}:")
+        print(result.stderr)
+        sys.exit(1)
+    
+    with open(json_file, "r") as f:
+        metrics = json.load(f)
+    
+    os.remove(json_file)
+    return metrics
+
+
+def verify_correctness() -> tuple[int, int, int]:
+    """
+    Verify that optimized implementation returns same results as baseline.
+    Returns (passed, failed, total).
+    """
+    import baseline_search
+    import optimized_search
+    
+    test_terms = ["ab", "cd", "ef", "gh", "ij", "kl", "xyz", "a", ""]
+    passed = 0
+    failed = 0
+    total = len(test_terms)
+    
+    for term in test_terms:
+        try:
+            baseline_result = baseline_search.search_term(term)
+            optimized_result = optimized_search.search_term(term)
+            
+            baseline_set = set(baseline_result)
+            optimized_set = set(optimized_result)
+            
+            if baseline_set == optimized_set:
+                passed += 1
+                print(f"  ✓ Term '{term}': {len(baseline_set)} matches")
+            else:
+                failed += 1
+                print(f"  ✗ Term '{term}': baseline got {len(baseline_set)} docs, optimized got {len(optimized_set)} docs")
+                missing = baseline_set - optimized_set
+                extra = optimized_set - baseline_set
+                if missing:
+                    print(f"      Missing in optimized: {list(missing)[:5]}")
+                if extra:
+                    print(f"      Extra in optimized: {list(extra)[:5]}")
+        except Exception as e:
+            failed += 1
+            print(f"  ✗ Term '{term}': Exception: {e}")
+    
+    return passed, failed, total
+
+
+def main():
+    print("=" * 70)
+    print("PERFORMANCE OPTIMIZATION TEST RUNNER")
+    print("=" * 70)
+    print()
+    
+    print("Step 1: Verify Correctness")
+    print("-" * 70)
+    passed, failed, total = verify_correctness()
+    print()
+    
+    print("Step 2: Benchmark Baseline Implementation")
+    print("-" * 70)
+    baseline_metrics = run_benchmark("baseline_search", n_queries=200)
+    print()
+    
+    print("Step 3: Benchmark Optimized Implementation")
+    print("-" * 70)
+    optimized_metrics = run_benchmark("optimized_search", n_queries=200)
+    print()
+    
+    # Calculate speedup factors
+    speedup_avg = baseline_metrics["avg"] / optimized_metrics["avg"] if optimized_metrics["avg"] > 0 else 0
+    speedup_p50 = baseline_metrics["p50"] / optimized_metrics["p50"] if optimized_metrics["p50"] > 0 else 0
+    speedup_throughput = optimized_metrics["throughput_rps"] / baseline_metrics["throughput_rps"] if baseline_metrics["throughput_rps"] > 0 else 0
+    
+    # Generate performance report
+    report = {
+        "baseline": baseline_metrics,
+        "optimized": optimized_metrics,
+        "speedup": {
+            "avg_latency_factor": speedup_avg,
+            "p50_latency_factor": speedup_p50,
+            "throughput_factor": speedup_throughput
+        },
+        "verification": {
+            "passed": passed,
+            "failed": failed,
+            "total": total
+        }
+    }
+    
+    with open("perf_report.json", "w") as f:
+        json.dump(report, f, indent=2)
+    
+    print("=" * 70)
+    print("SUMMARY")
+    print("=" * 70)
+    print(f"Correctness: Passed {passed}/{total} tests")
+    print(f"Speedup (avg latency): {speedup_avg:.2f}x")
+    print(f"Speedup (p50 latency): {speedup_p50:.2f}x")
+    print(f"Speedup (throughput): {speedup_throughput:.2f}x")
+    print(f"Baseline throughput: {baseline_metrics['throughput_rps']:.2f} queries/s")
+    print(f"Optimized throughput: {optimized_metrics['throughput_rps']:.2f} queries/s")
+    print()
+    print(f"Passed: {passed}, Failed: {failed}, Total: {total}")
+    print()
+    print("Report written to: perf_report.json")
+
+
+if __name__ == "__main__":
+    main()
