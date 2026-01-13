@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Run baseline vs optimized search, validate correctness, and write perf_report.json.
+
+Usage: python run_tests
+
+This script uses the `runner.run_impl` function (so it exercises the same
+benchmark logic as invoking `runner.py`) and performs functional checks that the
+optimized implementation returns the same result sets as the baseline for the
+workload's queries.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import traceback
+from typing import Any, Dict, List, Set
+
+import runner
+import baseline_search
+import optimized_search
+
+
+def _run_bench(impl_name: str, module: Any, queries: int) -> Dict[str, Any]:
+    print(f"Running: {impl_name} ({queries} queries)")
+    return runner.run_impl(module, queries)
+
+
+def main() -> int:
+    QUERIES = 200
+
+    # 1) Functional correctness checks (use the same query generator as runner)
+    queries = runner.generate_queries(500)
+    unique_terms: Set[str] = set(queries)
+    passed = 0
+    failed = 0
+    failures: List[Dict[str, Any]] = []
+
+    for term in sorted(unique_terms):
+        try:
+            base = baseline_search.search_term(term)
+            opt = optimized_search.search_term(term)
+        except Exception as e:
+            failed += 1
+            failures.append({"term": term, "error": str(e), "trace": traceback.format_exc()})
+            continue
+        if set(base) == set(opt):
+            passed += 1
+        else:
+            failed += 1
+            failures.append({"term": term, "baseline_count": len(base), "optimized_count": len(opt), "diff": {"in_baseline_not_opt": list(set(base) - set(opt))[:10], "in_opt_not_base": list(set(opt) - set(base))[:10]}})
+
+    total_checks = passed + failed
+
+    # 2) Performance benchmarks using runner.run_impl (same logic as runner.py)
+    baseline_metrics = _run_bench("baseline_search", baseline_search, QUERIES)
+    optimized_metrics = _run_bench("optimized_search", optimized_search, QUERIES)
+
+    # 3) Summarize and write perf_report.json
+    perf = {
+        "correctness": {"passed": passed, "failed": failed, "total": total_checks, "failures": failures},
+        "baseline": baseline_metrics,
+        "optimized": optimized_metrics,
+        "derived": {},
+    }
+
+    def _ratio(a: float, b: float) -> float:
+        try:
+            return a / b if b else float("inf")
+        except Exception:
+            return float("nan")
+
+    perf["derived"]["throughput_speedup"] = _ratio(optimized_metrics["throughput_rps"], baseline_metrics["throughput_rps"])
+    perf["derived"]["p50_speedup"] = _ratio(baseline_metrics["p50"], optimized_metrics["p50"])
+    perf["derived"]["p95_speedup"] = _ratio(baseline_metrics["p95"], optimized_metrics["p95"])
+
+    with open("perf_report.json", "w", encoding="utf-8") as f:
+        json.dump(perf, f, indent=2)
+
+    # 4) Human-readable output
+    print("\n--- Correctness checks ---")
+    print(f"Passed: {passed}, Failed: {failed}, Total: {total_checks}")
+    if failures:
+        print("Some correctness checks failed (showing up to 5):")
+        for fail in failures[:5]:
+            print(" -", fail)
+
+    print("\n--- Performance ---")
+    for name, m in (("baseline", baseline_metrics), ("optimized", optimized_metrics)):
+        print(f"{name}: p50/p90/p95/p99/avg(s): {m['p50']:.6f} {m['p90']:.6f} {m['p95']:.6f} {m['p99']:.6f} {m['avg']:.6f}; throughput_qps: {m['throughput_rps']:.2f}")
+
+    print("\nDerived:")
+    for k, v in perf["derived"].items():
+        print(f"  {k}: {v:.2f}")
+
+    # Final summary line required by the assignment
+    print(f"\nPassed: {passed}, Failed: {failed}, Total: {total_checks}")
+
+    return 0 if failed == 0 else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
